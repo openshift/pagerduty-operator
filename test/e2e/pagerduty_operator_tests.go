@@ -156,20 +156,29 @@ var _ = Describe("Pagerduty Operator", Ordered, Label("Suite: operators"), func(
 			pollCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
 			deployment := &appsv1.Deployment{}
+			start := time.Now()
 			err := k8s.Get(pollCtx, deploymentName, namespace, deployment)
-			g.Expect(err).ShouldNot(HaveOccurred(), "operator deployment not found after CR creation")
+			// Separate "the deployment state could not be read" from "the
+			// deployment state was read and is unhealthy": only the second is
+			// evidence about the operator. The summary is built from a fixed
+			// allowlist, so no request, response or error detail is emitted.
+			res := classifyReadResult(err, time.Since(start))
+			g.Expect(res.stateRead()).To(BeTrue(),
+				"operator deployment state could not be read after CR creation, "+
+					"so its health could not be determined from this read - %s",
+				res.summary())
 			g.Expect(deployment.Status.AvailableReplicas).To(BeNumerically(">=", 1),
-				"operator should remain available after CR creation")
+				"operator deployment state was read after CR creation and reports no available replicas")
 
 			// Verify no containers have restarted (crash-looped) since CR creation.
 			for _, cond := range deployment.Status.Conditions {
 				if cond.Type == appsv1.DeploymentAvailable {
 					g.Expect(cond.Status).To(Equal(corev1.ConditionTrue),
-						"operator deployment should stay Available")
+						"operator deployment state was read after CR creation and did not stay Available")
 				}
 			}
-		}).WithTimeout(30 * time.Second).WithPolling(5 * time.Second).Should(Succeed(),
-			"operator became unstable after PagerDutyIntegration CR was created")
+		}).WithTimeout(30*time.Second).WithPolling(5*time.Second).Should(Succeed(),
+			"operator deployment check did not hold after PagerDutyIntegration CR was created")
 	})
 
 	It("cleans up the test CR", func(ctx context.Context) {
